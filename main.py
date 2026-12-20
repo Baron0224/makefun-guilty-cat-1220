@@ -260,9 +260,12 @@ ellipse(644, 524, 36, 21, ORANGE)
 for fx, fy in ((618,512),(636,506),(654,506),(670,514)):
     line(fx, fy, fx-4, fy-16, ORANGE_D, 6)  # toes up, mid-recoil
     circle(fx-4, fy-18, 5, ORANGE)
-# one coffee droplet falling from the paw, frozen mid-air
+# coffee droplets falling from the paw, frozen mid-air: a short drip
+# trail from paw to puddle, so the eye reads "just now" at a glance
 circle(640, 566, 6, COFFEE)
-circle(636, 590, 4, COFFEE)
+circle(636, 592, 5, COFFEE)
+circle(641, 620, 4, COFFEE_L)
+circle(635, 650, 3, COFFEE_L)
 # motion ticks: the paw just recoiled
 line(592, 492, 572, 472, (90,60,34), 6)
 line(620, 482, 608, 458, (90,60,34), 6)
