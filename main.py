@@ -127,16 +127,18 @@ def pawprint(cx, cy, s, ang):
     for dx, dy in ((-15,-6),(0,-11),(15,-6)):
         p = rot(dx*s, dy*s); ellipse(p[0], p[1], 5.5*s, 7*s, COFFEE)
 
-# ---- steam curls (spill is seconds old; kept right of the mug mouth) ----
-for sx, phase, top in ((716,0.0,640),(758,1.6,618),(798,3.1,648)):
+# ---- steam: two short pale curls rising off the fresh puddle ----
+# (v3 polish: v2's long white curls hid behind the mug and read as string;
+#  short, thin, blue-grey wisps beside the pour read as steam at a glance)
+for sx, phase, top in ((690,0.0,668),(726,1.9,646)):
     pts = []
-    for i in range(29):
-        t = i / 28
-        pts.append((sx + 20*math.sin(phase + t*7.0), 800 - t*(800-top)))
+    for i in range(25):
+        t = i / 24
+        pts.append((sx + 13*math.sin(phase + t*6.0), 802 - t*(802-top)))
     lx, ly = pts[-1]
-    pts += [(lx+14, ly-10), (lx+10, ly-24), (lx-4, ly-30)]
-    polyline(pts, (205,192,172), 11)
-    polyline(pts, WHITE, 7)
+    pts += [(lx+9, ly-8), (lx+6, ly-18), (lx-3, ly-23)]
+    polyline(pts, (196,204,212), 8)
+    polyline(pts, (228,233,238), 4)
 
 # ---- knocked-over mug (right, mouth facing cat/left, still rocking) ----
 arc(820, 708, 52, math.radians(0), math.radians(180), RED_D, 20)
