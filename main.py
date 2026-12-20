@@ -1,371 +1,339 @@
-import math
-import os
-import struct
-import zlib
+#!/usr/bin/env python3
+"""Caught Red-Handed: The Guilty Cat — pure-stdlib 1024x1024 PNG renderer."""
+import math, os, struct, zlib
 
 W = H = 1024
-px = bytearray(W * H * 3)
+fb = bytearray(W * H * 3)
 
-
-def set_px(x, y, c):
+def px(x, y, c):
+    x = int(x); y = int(y)
     if 0 <= x < W and 0 <= y < H:
         i = (y * W + x) * 3
-        px[i:i + 3] = bytes(c)
-
-
-def blend_px(x, y, c, a):
-    if 0 <= x < W and 0 <= y < H:
-        i = (y * W + x) * 3
-        px[i] = int(px[i] * (1 - a) + c[0] * a)
-        px[i + 1] = int(px[i + 1] * (1 - a) + c[1] * a)
-        px[i + 2] = int(px[i + 2] * (1 - a) + c[2] * a)
-
+        fb[i], fb[i+1], fb[i+2] = c
 
 def rect(x0, y0, x1, y1, c):
-    for y in range(max(0, y0), min(H, y1)):
-        for x in range(max(0, x0), min(W, x1)):
-            set_px(x, y, c)
-
+    x0, x1 = max(0, int(x0)), min(W-1, int(x1))
+    y0, y1 = max(0, int(y0)), min(H-1, int(y1))
+    for y in range(y0, y1+1):
+        base = (y * W + x0) * 3
+        for x in range(x0, x1+1):
+            i = base + (x - x0) * 3
+            fb[i], fb[i+1], fb[i+2] = c
 
 def ellipse(cx, cy, rx, ry, c):
-    for y in range(int(cy - ry), int(cy + ry) + 1):
-        if not 0 <= y < H:
-            continue
-        t = (y - cy) / ry
-        if abs(t) > 1:
-            continue
-        half = rx * math.sqrt(1 - t * t)
-        for x in range(int(cx - half), int(cx + half) + 1):
-            set_px(x, y, c)
-
+    cx, cy, rx, ry = int(cx), int(cy), int(rx), int(ry)
+    for y in range(cy-ry, cy+ry+1):
+        if y < 0 or y >= H: continue
+        t = (y - cy) / ry if ry else 0
+        if abs(t) > 1: continue
+        dx = int(rx * math.sqrt(1 - t*t))
+        x0, x1 = max(0, cx-dx), min(W-1, cx+dx)
+        base = (y * W + x0) * 3
+        for x in range(x0, x1+1):
+            i = base + (x - x0) * 3
+            fb[i], fb[i+1], fb[i+2] = c
 
 def circle(cx, cy, r, c):
     ellipse(cx, cy, r, r, c)
 
-
-def ring(cx, cy, rx, ry, wdt, c):
-    for y in range(int(cy - ry - wdt), int(cy + ry + wdt) + 1):
-        for x in range(int(cx - rx - wdt), int(cx + rx + wdt) + 1):
-            d = math.sqrt(((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2)
-            if 1 - wdt / max(rx, ry) <= d <= 1 + wdt / max(rx, ry):
-                set_px(x, y, c)
-
-
 def poly(points, c):
     ys = [p[1] for p in points]
-    for y in range(int(min(ys)), int(max(ys)) + 1):
-        if not 0 <= y < H:
-            continue
+    y0, y1 = max(0, int(min(ys))), min(H-1, int(max(ys)))
+    n = len(points)
+    for y in range(y0, y1+1):
         xs = []
-        n = len(points)
         for i in range(n):
-            x1, y1 = points[i]
-            x2, y2 = points[(i + 1) % n]
-            if (y1 <= y < y2) or (y2 <= y < y1):
-                xs.append(x1 + (y - y1) * (x2 - x1) / (y2 - y1))
+            x1, yy1 = points[i]; x2, yy2 = points[(i+1) % n]
+            if (yy1 <= y < yy2) or (yy2 <= y < yy1):
+                xs.append(x1 + (y - yy1) * (x2 - x1) / (yy2 - yy1))
         xs.sort()
-        for i in range(0, len(xs) - 1, 2):
-            for x in range(int(xs[i]), int(xs[i + 1]) + 1):
-                set_px(x, y, c)
+        for k in range(0, len(xs)-1, 2):
+            rect(int(xs[k]), y, int(xs[k+1]), y, c)
 
+def line(x0, y0, x1, y1, c, w=3):
+    steps = max(2, int(math.hypot(x1-x0, y1-y0)) + 1)
+    r = max(1, w // 2)
+    for s in range(steps+1):
+        t = s / steps
+        circle(x0 + (x1-x0)*t, y0 + (y1-y0)*t, r, c)
 
-def line(x1, y1, x2, y2, w, c):
-    steps = max(int(abs(x2 - x1)), int(abs(y2 - y1)), 1)
-    for i in range(steps + 1):
-        t = i / steps
-        circle(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t, w / 2, c)
+def polyline(pts, c, w=3):
+    for a, b in zip(pts, pts[1:]):
+        line(a[0], a[1], b[0], b[1], c, w)
 
-
-def arc(cx, cy, r, a0, a1, w, c):
-    steps = 72
+def arc(cx, cy, r, a0, a1, c, w=4):
+    steps = max(8, int(abs(a1-a0) * r / 4))
     prev = None
-    for i in range(steps + 1):
-        a = a0 + (a1 - a0) * i / steps
-        p = (cx + r * math.cos(a), cy + r * math.sin(a))
-        if prev:
-            line(prev[0], prev[1], p[0], p[1], w, c)
+    for s in range(steps+1):
+        a = a0 + (a1-a0) * s / steps
+        p = (cx + r*math.cos(a), cy + r*math.sin(a))
+        if prev: line(prev[0], prev[1], p[0], p[1], c, w)
         prev = p
 
-
-def wavy_steam(x, y0, y1, c):
-    prev = None
-    steps = 40
-    for i in range(steps + 1):
-        t = i / steps
-        y = y0 + (y1 - y0) * t
-        xx = x + 16 * math.sin(t * 5.2)
-        if prev:
-            line(prev[0], prev[1], xx, y, 9, c)
-        prev = (xx, y)
-
+def rounded_rect(x0, y0, x1, y1, r, c):
+    rect(x0+r, y0, x1-r, y1, c)
+    rect(x0, y0+r, x1, y1-r, c)
+    for cx, cy in ((x0+r, y0+r), (x1-r, y0+r), (x0+r, y1-r), (x1-r, y1-r)):
+        circle(cx, cy, r, c)
 
 # ---- palette ----
-INK = (58, 34, 20)
-WALL_TOP = (242, 228, 198)
-WALL_BOT = (233, 211, 176)
-WOOD = (176, 118, 70)
-WOOD_DARK = (140, 90, 50)
-FUR = (238, 144, 52)
-FUR_DARK = (205, 108, 32)
-FUR_LIGHT = (252, 186, 110)
-CREAM = (255, 238, 214)
-PINK = (244, 128, 140)
-MUG_RED = (206, 48, 44)
-MUG_DARK = (158, 32, 30)
-COFFEE = (74, 40, 18)
-COFFEE_LIGHT = (122, 76, 36)
-WHITE = (255, 255, 255)
+CREAM=(250,232,200); CREAM_D=(238,214,170)
+WOOD=(176,118,66); WOOD_D=(140,90,48); WOOD_L=(196,138,80)
+ORANGE=(240,144,40); ORANGE_D=(196,102,22); ORANGE_L=(252,196,110); CREAM_FUR=(255,230,190)
+DARK=(48,32,20); WHITE=(255,255,255); PINK=(240,120,130)
+RED=(206,38,44); RED_D=(150,24,30); RED_L=(232,84,88)
+COFFEE=(62,34,16); COFFEE_L=(96,56,28)
+BLUE=(70,170,240); GRAY=(150,140,128)
 
-# ---- wall ----
-for y in range(0, 404):
-    t = y / 404
-    c = tuple(int(WALL_TOP[i] + (WALL_BOT[i] - WALL_TOP[i]) * t) for i in range(3))
-    for x in range(W):
-        set_px(x, y, c)
-# a plain picture frame on the wall, far right, keeps the room readable
-rect(806, 84, 972, 252, (120, 84, 48))
-rect(820, 98, 958, 238, (250, 244, 226))
-circle(889, 152, 30, (250, 196, 84))
-poly([(820, 238), (872, 178), (918, 214), (946, 190), (958, 238)], (120, 160, 96))
+# ---- background: cream wall / wooden table ----
+rect(0, 0, W-1, 408, CREAM)
+for x in range(0, W, 128):  # subtle tile seams
+    rect(x, 0, x+2, 408, CREAM_D)
+rect(0, 204, W-1, 206, CREAM_D)
+rect(0, 408, W-1, 420, (210,180,130))
+rect(0, 420, W-1, H-1, WOOD)
+for i, y in enumerate(range(500, H, 88)):
+    rect(0, y, W-1, y+4, WOOD_D)
+    rect(0, y+4, W-1, y+7, WOOD_L)
+    seam = (i * 317) % W
+    rect(seam, y-84, seam+4, y, WOOD_D)
+# a few wood knots
+for kx, ky in ((140,640),(900,940),(80,960)):
+    ellipse(kx, ky, 16, 7, WOOD_D); ellipse(kx, ky, 7, 3, WOOD)
 
-# ---- table ----
-for y in range(404, H):
-    t = (y - 404) / (H - 404)
-    c = tuple(int(WOOD[i] + (WOOD_DARK[i] - WOOD[i]) * t * 0.55) for i in range(3))
-    for x in range(W):
-        set_px(x, y, c)
-rect(0, 398, W, 412, (120, 76, 42))
-for py in (540, 682, 824, 952):
-    rect(0, py, W, py + 5, (146, 94, 52))
-seed = 17
-for _ in range(46):
-    seed = (seed * 1103515245 + 12345) % (2 ** 31)
-    gy = 430 + seed % 560
-    seed = (seed * 1103515245 + 12345) % (2 ** 31)
-    gx = seed % 860
-    line(gx, gy, gx + 90 + seed % 90, gy + 3, 3, (152, 100, 56))
+# soft shadows
+ellipse(370, 905, 250, 42, (146,94,50))
+ellipse(790, 712, 190, 30, (146,94,50))
 
-# soft shadow under the cat only, so the spill stays readable
-ellipse(420, 946, 380, 56, (126, 80, 44))
+# ---- coffee puddle (foreground) ----
+ellipse(730, 838, 275, 74, COFFEE)
+ellipse(730, 838, 275, 74, COFFEE)
+ellipse(560, 868, 90, 26, COFFEE)
+ellipse(905, 862, 80, 24, COFFEE)
+ellipse(700, 824, 150, 30, COFFEE_L)  # sheen
+ellipse(650, 818, 60, 12, (130,82,44))
+# stray splatter around puddle
+for sx, sy, sr in ((470,800,7),(980,790,9),(520,920,6),(950,930,7),(430,760,5)):
+    circle(sx, sy, sr, COFFEE)
 
-# ---- coffee puddle, spread wide into the foreground where it can be seen ----
-ellipse(776, 892, 246, 54, COFFEE)
-ellipse(668, 868, 140, 36, COFFEE)
-ellipse(896, 874, 110, 30, COFFEE)
-ellipse(776, 882, 186, 34, COFFEE_LIGHT)
-arc(740, 888, 92, 0.2, 2.6, 7, (160, 108, 58))
-arc(830, 900, 60, 3.4, 5.6, 6, (160, 108, 58))
-# splash crown where the stream lands
-poly([(700, 862), (720, 822), (738, 858), (756, 818), (772, 860), (796, 830), (802, 866)], COFFEE)
-for dx, dy, dr in [(648, 834, 9), (684, 812, 7), (812, 820, 8), (852, 842, 6), (618, 858, 6), (902, 856, 7)]:
-    circle(dx, dy, dr, COFFEE)
+# ---- paw-print trail: puddle -> cat (drawn in foreground, after the cat) ----
+def pawprint(cx, cy, s, ang):
+    ca, sa = math.cos(ang), math.sin(ang)
+    def rot(dx, dy): return (cx + dx*ca - dy*sa, cy + dx*sa + dy*ca)
+    p = rot(0, 6*s); ellipse(p[0], p[1], 13*s, 10*s, COFFEE)
+    for dx, dy in ((-15,-6),(0,-11),(15,-6)):
+        p = rot(dx*s, dy*s); ellipse(p[0], p[1], 5.5*s, 7*s, COFFEE)
 
-# ---- the knocked-over mug (right, lying on its side, mouth toward the cat) ----
-# handle first, behind the body
-arc(940, 716, 54, -1.9, 1.9, 26, MUG_DARK)
-arc(940, 716, 54, -1.9, 1.9, 15, MUG_RED)
+# ---- steam curls (drawn before mug so mug stays readable; spill is seconds old) ----
+for sx, phase, top in ((612,0.0,580),(656,1.6,555),(700,3.1,590)):
+    pts = []
+    for i in range(29):
+        t = i / 28
+        pts.append((sx + 24*math.sin(phase + t*7.0), 772 - t*(772-top)))
+    # little hook curl at the top
+    lx, ly = pts[-1]
+    pts += [(lx+14, ly-10), (lx+10, ly-24), (lx-4, ly-30)]
+    polyline(pts, (205,192,172), 11)
+    polyline(pts, WHITE, 7)
+
+# ---- knocked-over mug (right, mouth facing cat/left) ----
+# handle lying flat toward viewer, below the body
+arc(806, 696, 52, math.radians(0), math.radians(180), RED_D, 20)
+arc(806, 696, 52, math.radians(4), math.radians(176), RED, 12)
+# body: horizontal cylinder
+rect(690, 556, 892, 700, RED)
+ellipse(892, 628, 36, 72, RED_D)          # base (right end)
+ellipse(892, 628, 25, 58, RED)
+rect(690, 556, 892, 584, RED_L)           # top highlight band
+# white stripes across body
+rect(758, 556, 778, 700, WHITE)
+rect(826, 556, 846, 700, WHITE)
+# bottom shading
+rect(690, 674, 892, 700, RED_D)
+# mouth (left end): white rim ring + dark coffee inside
+ellipse(690, 628, 42, 74, RED_D)
+ellipse(690, 628, 40, 72, WHITE)
+ellipse(690, 628, 30, 60, COFFEE)
+ellipse(686, 644, 20, 38, COFFEE_L)
+ellipse(682, 618, 10, 18, (140,92,52))
+
+# coffee stream from mouth down to puddle
+poly([(660,672),(702,678),(728,800),(682,800)], COFFEE)
+poly([(674,676),(692,680),(706,794),(690,794)], COFFEE_L)
+# splash crown at impact
+cx0, cy0 = 705, 802
+spikes = []
+for i in range(9):
+    a = math.pi + i * math.pi / 8
+    r1 = 62 if i % 2 == 0 else 26
+    spikes.append((cx0 + r1*math.cos(a), cy0 + r1*math.sin(a)*0.75))
+spikes += [(cx0+58, cy0+8), (cx0-58, cy0+8)]
+poly(spikes, COFFEE_L)
+for dx, dy, r in ((-68,-30,7),(70,-34,8),(0,-72,7),(-38,-54,6),(44,-58,6)):
+    circle(cx0+dx, cy0+dy, r, COFFEE_L)
+
+# rocking motion arcs at the mug's upper-left
+arc(706, 612, 100, math.radians(198), math.radians(252), (90,60,34), 6)
+arc(706, 612, 126, math.radians(205), math.radians(245), (90,60,34), 6)
+
+# ---- the cat (center-left, sitting upright) ----
+# tail curling around the left side
+arc(215, 830, 88, math.radians(30), math.radians(210), ORANGE_D, 34)
+arc(215, 830, 88, math.radians(35), math.radians(205), ORANGE, 24)
+for a in (1.9, 2.4, 2.9):
+    line(215+88*math.cos(a), 830+88*math.sin(a)-12, 215+88*math.cos(a), 830+88*math.sin(a)+12, ORANGE_D, 7)
 # body
-poly([(748, 648), (928, 630), (940, 780), (758, 812)], MUG_RED)
-poly([(748, 648), (928, 630), (932, 678), (752, 700)], (232, 92, 78))
-poly([(758, 778), (940, 748), (940, 780), (758, 812)], MUG_DARK)
-line(748, 648, 928, 630, 7, INK)
-line(928, 630, 940, 780, 7, INK)
-line(940, 780, 758, 812, 7, INK)
-# white stripes so the mug reads as a mug at a glance
-line(800, 644, 808, 800, 16, WHITE)
-line(882, 638, 890, 786, 16, WHITE)
-# mouth: rim ring + dark coffee inside, fully visible
-ellipse(750, 730, 36, 84, INK)
-ellipse(750, 730, 29, 76, (244, 232, 218))
-ellipse(752, 730, 20, 62, COFFEE)
-ellipse(756, 712, 9, 32, COFFEE_LIGHT)
-# coffee stream pouring from the mouth down into the puddle
-poly([(736, 768), (768, 782), (772, 862), (722, 862)], COFFEE)
-poly([(744, 776), (758, 784), (758, 852), (736, 852)], COFFEE_LIGHT)
-# rocking motion marks above the mug: it has only just gone over
-arc(790, 612, 44, 3.6, 5.4, 7, (90, 60, 36))
-arc(790, 612, 70, 3.7, 5.3, 6, (90, 60, 36))
-# steam: the coffee is still hot, the spill is seconds old
-wavy_steam(726, 700, 566, (252, 250, 244))
-wavy_steam(788, 690, 546, (252, 250, 244))
-wavy_steam(848, 700, 580, (240, 236, 226))
-
-# ---- cat tail curling round the left side ----
-arc(300, 856, 168, 0.4, 3.6, 52, FUR_DARK)
-arc(300, 856, 168, 0.4, 3.6, 40, FUR)
-for ang in (1.0, 1.7, 2.4, 3.1):
-    tx = 300 + 168 * math.cos(ang)
-    ty = 856 + 168 * math.sin(ang)
-    line(tx - 16, ty - 10, tx + 16, ty + 10, 12, FUR_DARK)
-circle(300 + 168 * math.cos(0.4), 856 + 168 * math.sin(0.4), 27, FUR_LIGHT)
-
-# ---- cat body, sitting upright ----
-ellipse(404, 768, 238, 208, INK)
-ellipse(404, 762, 230, 200, FUR)
-ellipse(404, 792, 132, 148, CREAM)
-# haunches
-ellipse(232, 872, 108, 76, INK)
-ellipse(232, 868, 100, 69, FUR)
-ellipse(576, 872, 108, 76, INK)
-ellipse(576, 868, 100, 69, FUR)
-for sx, sy in [(232, 846), (576, 846)]:
-    line(sx - 34, sy, sx + 34, sy + 6, 10, FUR_DARK)
+ellipse(365, 720, 185, 190, ORANGE_D)
+ellipse(365, 716, 178, 184, ORANGE)
+ellipse(372, 770, 100, 120, CREAM_FUR)   # belly
 # body stripes
-for sx, sy, ln in [(252, 700, 44), (248, 752, 48), (560, 700, 44), (564, 752, 48)]:
-    line(sx - ln // 2, sy, sx + ln // 2, sy + 8, 11, FUR_DARK)
-# left front leg planted on the table
-line(332, 790, 322, 922, 72, INK)
-line(332, 790, 322, 922, 60, FUR)
-ellipse(322, 940, 58, 32, INK)
-ellipse(322, 936, 51, 26, FUR_LIGHT)
-line(306, 922, 304, 946, 5, FUR_DARK)
-line(330, 922, 330, 948, 5, FUR_DARK)
-# right front leg stretched out to the mug: the paw is still on it
-line(486, 796, 726, 676, 72, INK)
-line(486, 796, 726, 676, 60, FUR)
-line(580, 730, 614, 704, 11, FUR_DARK)
-# coffee splatter on the guilty arm
-circle(668, 700, 7, COFFEE)
-circle(642, 716, 5, COFFEE)
-circle(692, 688, 5, COFFEE)
+for yy in (640, 690, 740):
+    line(215, yy, 265, yy+14, ORANGE_D, 9)
+    line(515, yy, 465, yy+14, ORANGE_D, 9)
+# haunches / sitting feet
+ellipse(240, 888, 78, 36, ORANGE_D); ellipse(240, 884, 72, 32, ORANGE)
+ellipse(495, 888, 78, 36, ORANGE_D); ellipse(495, 884, 72, 32, ORANGE)
+for fx in (215, 240, 265, 470, 495, 520):
+    line(fx, 872, fx, 892, ORANGE_D, 4)
+# left front leg planted at the belly's left edge
+line(272, 700, 268, 858, ORANGE_D, 46)
+line(272, 700, 268, 854, ORANGE, 36)
+ellipse(268, 870, 34, 20, ORANGE)
+for fx in (255, 268, 281):
+    line(fx, 860, fx, 878, ORANGE_D, 4)
 
-# coffee paw prints: a trail of evidence across the foreground, puddle to cat
-for pxp, pyp, sc, al in [(872, 932, 1.25, 0.95), (782, 958, 1.18, 0.85), (694, 978, 1.1, 0.7)]:
-    for yy in range(int(pyp - 16 * sc), int(pyp + 16 * sc) + 1):
-        for xx in range(int(pxp - 20 * sc), int(pxp + 20 * sc) + 1):
-            if ((xx - pxp) / (20 * sc)) ** 2 + ((yy - pyp) / (15 * sc)) ** 2 <= 1:
-                blend_px(xx, yy, COFFEE, al)
-    for txo, tyo in [(-22, -16), (-8, -22), (8, -22), (22, -16)]:
-        circle(pxp + txo * sc, pyp + tyo * sc, 6 * sc, COFFEE)
-
-# ---- head: turned away from the mug, eyes sneaking back ----
-# flattened airplane ears
-poly([(248, 362), (118, 318), (196, 446), (262, 420)], INK)
-poly([(248, 364), (134, 328), (200, 436), (254, 416)], FUR)
-poly([(230, 372), (162, 344), (204, 414)], PINK)
-poly([(552, 352), (684, 322), (602, 442), (540, 414)], INK)
-poly([(550, 356), (668, 332), (596, 432), (544, 410)], FUR)
-poly([(560, 364), (638, 344), (592, 412)], PINK)
+# ---- head (large, face reads at a glance) ----
+HX, HY, HR = 365, 425, 158
+# flattened airplane ears (sideways, drooping)
+poly([(HX-120,HY-105),(HX-225,HY-55),(HX-235,HY-5),(HX-130,HY-20)], ORANGE_D)
+poly([(HX-125,HY-95),(HX-205,HY-55),(HX-210,HY-18),(HX-135,HY-28)], ORANGE)
+poly([(HX-140,HY-80),(HX-185,HY-52),(HX-145,HY-40)], PINK)
+poly([(HX+120,HY-105),(HX+225,HY-55),(HX+235,HY-5),(HX+130,HY-20)], ORANGE_D)
+poly([(HX+125,HY-95),(HX+205,HY-55),(HX+210,HY-18),(HX+135,HY-28)], ORANGE)
+poly([(HX+140,HY-80),(HX+185,HY-52),(HX+145,HY-40)], PINK)
 # head
-ellipse(402, 436, 216, 192, INK)
-ellipse(402, 430, 208, 184, FUR)
-# forehead stripes
-for sx in (356, 402, 448):
-    line(sx, 262, sx - 4, 316, 13, FUR_DARK)
-line(238, 452, 292, 460, 11, FUR_DARK)
-line(240, 492, 292, 496, 11, FUR_DARK)
-# cheeks
-ellipse(268, 520, 52, 34, FUR_LIGHT)
-ellipse(536, 520, 52, 34, FUR_LIGHT)
-# muzzle shifted left: the face is turned away from the mug
-ellipse(368, 528, 116, 74, CREAM)
-ellipse(368, 512, 60, 34, WHITE)
-# nose and a small, flat, nervous mouth
-poly([(352, 496), (386, 496), (369, 516)], PINK)
-line(369, 516, 369, 530, 5, INK)
-arc(352, 532, 18, 0.15 * math.pi, 0.8 * math.pi, 5, INK)
-arc(388, 532, 18, 0.2 * math.pi, 0.85 * math.pi, 5, INK)
-circle(402, 556, 7, INK)  # tiny guilty "o" beside the mouth
+circle(HX, HY, HR+6, ORANGE_D)
+circle(HX, HY, HR, ORANGE)
+# forehead tabby stripes
+for dx in (-46, 0, 46):
+    line(HX+dx, HY-HR+16, HX+dx, HY-HR+62, ORANGE_D, 10)
+# cheek stripes
+line(HX-140, HY+30, HX-105, HY+40, ORANGE_D, 8)
+line(HX-138, HY+62, HX-106, HY+66, ORANGE_D, 8)
+line(HX+140, HY+30, HX+105, HY+40, ORANGE_D, 8)
+line(HX+138, HY+62, HX+106, HY+66, ORANGE_D, 8)
+
+# worried raised brows (inner ends high, steeply angled)
+line(HX-112, HY-64, HX-34, HY-98, DARK, 12)
+line(HX+112, HY-64, HX+34, HY-98, DARK, 12)
+
+# eyes: half-lidded, pupils slid hard sideways toward the mug (right)
+for ex in (HX-68, HX+68):
+    ellipse(ex, HY-28, 40, 30, DARK)          # outline
+    ellipse(ex, HY-28, 36, 26, WHITE)
+    circle(ex+21, HY-21, 13, DARK)            # pupil hard right
+    circle(ex+25, HY-26, 4, WHITE)            # glint
+    # heavy eyelid over top half
+    ellipse(ex, HY-52, 42, 26, ORANGE)
+    rect(ex-42, HY-52, ex+42, HY-34, ORANGE)
+    line(ex-38, HY-36, ex+38, HY-36, DARK, 6)  # lid line
+
+# muzzle shifted AWAY from the mug (left of head center)
+MX, MY = HX-54, HY+62
+ellipse(MX, MY+8, 62, 40, CREAM_FUR)
+poly([(MX-14,MY-6),(MX+14,MY-6),(MX,MY+10)], PINK)   # nose
+line(MX, MY+10, MX, MY+20, DARK, 4)
+# small nervous wavy mouth
+pts = [(MX-26+i*6.5, MY+28 + (5 if i % 2 else -2)) for i in range(9)]
+polyline(pts, DARK, 5)
 # drooping whiskers
-for wy, tilt in [(516, 14), (538, 22), (560, 30)]:
-    line(292, wy, 196, wy + tilt, 5, (120, 84, 52))
-    line(448, wy, 548, wy + tilt - 6, 5, (120, 84, 52))
-# eyes: half-lidded, pupils slid hard toward the mug
-for ex in (302, 456):
-    ellipse(ex, 434, 50, 60, INK)
-    ellipse(ex, 434, 43, 53, WHITE)
-    circle(ex + 20, 448, 27, (64, 140, 76))
-    circle(ex + 22, 450, 16, (24, 20, 16))
-    circle(ex + 28, 440, 6, WHITE)
-    # heavy upper lid
-    poly([(ex - 46, 434), (ex + 46, 434), (ex + 40, 398), (ex - 40, 398)], FUR)
-    line(ex - 46, 434, ex + 46, 434, 7, INK)
-# worried brows, inner ends lifted
-line(258, 366, 340, 348, 11, INK)
-line(500, 348, 416, 366, 11, INK)
-# one sweat drop flying off: caught in the act
-poly([(652, 272), (670, 314), (634, 314)], (110, 180, 240))
-circle(652, 316, 17, (110, 180, 240))
-circle(646, 310, 5, WHITE)
-line(614, 266, 598, 250, 6, (90, 60, 36))
-line(686, 260, 702, 244, 6, (90, 60, 36))
+for sgn in (-1, 1):
+    for i, dy in enumerate((-6, 8, 22)):
+        line(MX + sgn*40, MY+6+i*8, MX + sgn*145, MY+44+i*18, (90,70,50), 4)
 
-# ---- the guilty paw, still resting on the mug's top rim ----
-ellipse(752, 656, 56, 38, INK)
-ellipse(752, 652, 49, 32, FUR_LIGHT)
-line(728, 634, 726, 660, 6, FUR_DARK)
-line(752, 630, 752, 658, 6, FUR_DARK)
-line(776, 634, 778, 660, 6, FUR_DARK)
-# coffee on the paw, and one drip about to fall down the mug's side
-ellipse(736, 668, 16, 9, COFFEE)
-poly([(764, 684), (776, 712), (752, 712)], COFFEE)
-circle(764, 714, 9, COFFEE)
+# sweat drop flying off beside the head (upper right)
+SX, SY = HX+205, HY-120
+poly([(SX,SY-46),(SX-20,SY+8),(SX+20,SY+8)], BLUE)
+circle(SX, SY+14, 21, BLUE)
+circle(SX-7, SY+8, 6, WHITE)
+line(SX-40, SY-30, SX-58, SY-48, BLUE, 5)
+line(SX+34, SY-38, SX+48, SY-58, BLUE, 5)
 
-# ---- speech bubble: the denial ----
-# tail first, pointing at the mouth
-poly([(330, 214), (398, 214), (372, 300)], INK)
-poly([(338, 208), (390, 208), (372, 288)], WHITE)
-# rounded box
-rect(70, 56, 596, 216, INK)
-rect(78, 64, 588, 208, WHITE)
-circle(78, 64, 8, INK)
-circle(588, 64, 8, INK)
-circle(78, 208, 8, INK)
-circle(588, 208, 8, INK)
+# ---- right front paw: stretched out, still resting on the mug's top rim ----
+line(455, 665, 694, 570, ORANGE_D, 52)
+line(455, 662, 694, 568, ORANGE, 40)
+# coffee splatter on the arm
+for sx, sy, sr in ((540,640,7),(590,622,5),(620,610,6),(565,652,4)):
+    circle(sx, sy, sr, COFFEE)
+# paw draped over the top rim, toes curling down the front of the rim
+ellipse(710, 550, 42, 22, ORANGE_D)
+ellipse(710, 546, 38, 19, ORANGE)
+ellipse(720, 540, 20, 9, COFFEE)       # coffee on the paw
+for fx in (692, 710, 728):
+    line(fx, 546, fx, 572, ORANGE_D, 5)
+    circle(fx, 574, 5, ORANGE)
+# one drip falling from the paw, across the white rim
+line(684, 580, 684, 606, COFFEE, 5)
+circle(684, 616, 7, COFFEE)
+
+# paw-print trail across the foreground: puddle -> cat
+pawprint(618, 952, 1.15, -0.35)
+pawprint(508, 978, 1.1, 0.25)
+pawprint(402, 950, 1.05, -0.2)
+pawprint(300, 978, 1.0, 0.2)
+
+# ---- speech bubble ----
+BX0, BY0, BX1, BY1 = 88, 42, 592, 196
+# tail to the cat
+poly([(420,190),(478,190),(400,268)], DARK)
+poly([(428,184),(466,184),(404,252)], WHITE)
+rounded_rect(BX0, BY0, BX1, BY1, 34, DARK)
+rounded_rect(BX0+6, BY0+6, BX1-6, BY1-6, 28, WHITE)
 
 FONT = {
-    "I": ["01110", "00100", "00100", "00100", "00100", "00100", "01110"],
-    "D": ["01100", "01010", "01001", "01001", "01001", "01010", "01100"],
-    "O": ["01110", "10001", "10001", "10001", "10001", "10001", "01110"],
-    "N": ["10001", "11001", "10101", "10011", "10001", "10001", "10001"],
-    "'": ["00100", "00100", "01000", "00000", "00000", "00000", "00000"],
-    "T": ["11111", "00100", "00100", "00100", "00100", "00100", "00100"],
-    "E": ["11111", "10000", "10000", "11110", "10000", "10000", "11111"],
-    "V": ["10001", "10001", "10001", "10001", "10001", "01010", "00100"],
-    "R": ["11110", "10001", "10001", "11110", "10100", "10010", "10001"],
-    "K": ["10001", "10010", "10100", "11000", "10100", "10010", "10001"],
-    "C": ["01110", "10001", "10000", "10000", "10000", "10001", "01110"],
-    "F": ["11111", "10000", "10000", "11110", "10000", "10000", "10000"],
-    ".": ["00000", "00000", "00000", "00000", "00000", "01100", "01100"],
-    " ": ["00000"] * 7,
+ 'I':[".###.","..#..","..#..","..#..","..#..","..#..",".###."],
+ 'D':["####.","#...#","#...#","#...#","#...#","#...#","####."],
+ 'O':[".###.","#...#","#...#","#...#","#...#","#...#",".###."],
+ 'N':["#...#","##..#","#.#.#","#..##","#...#","#...#","#...#"],
+ "'":["..#..","..#..",".#...",".....",".....",".....","....."],
+ 'T':["#####","..#..","..#..","..#..","..#..","..#..","..#.."],
+ 'E':["#####","#....","#....","####.","#....","#....","#####"],
+ 'V':["#...#","#...#","#...#","#...#","#...#",".#.#.","..#.."],
+ 'R':["####.","#...#","#...#","####.","#.#..","#..#.","#...#"],
+ 'K':["#...#","#..#.","#.#..","##...","#.#..","#..#.","#...#"],
+ 'C':[".###.","#...#","#....","#....","#....","#...#",".###."],
+ 'F':["#####","#....","#....","####.","#....","#....","#...."],
+ '.':[".....",".....",".....",".....",".....",".....","..#.."],
+ ' ':[".....",".....",".....",".....",".....",".....","....."],
 }
+def text(s, cx, y, scale=5, c=DARK):
+    wch = 5*scale + scale
+    total = wch*len(s) - scale
+    x = int(cx - total/2)
+    for ch in s:
+        g = FONT[ch]
+        for r, row in enumerate(g):
+            for cc, bit in enumerate(row):
+                if bit == '#':
+                    rect(x+cc*scale, y+r*scale, x+cc*scale+scale-1, y+r*scale+scale-1, c)
+        x += wch
 
-
-def draw_text(text, cx, y, scale, c):
-    char_w = 5 * scale
-    gap = scale + 1
-    total = len(text) * char_w + (len(text) - 1) * gap
-    x = int(cx - total / 2)
-    for ch in text:
-        glyph = FONT[ch]
-        for row in range(7):
-            for col in range(5):
-                if glyph[row][col] == "1":
-                    rect(x + col * scale, y + row * scale,
-                         x + (col + 1) * scale, y + (row + 1) * scale, c)
-        x += char_w + gap
-
-
-draw_text("I DON'T EVEN", 333, 84, 6, (40, 26, 18))
-draw_text("DRINK COFFEE.", 333, 140, 6, (40, 26, 18))
+text("I DON'T EVEN", (BX0+BX1)//2, 68, 5)
+text("DRINK COFFEE.", (BX0+BX1)//2, 122, 5)
 
 # ---- write PNG ----
-raw = b""
-stride = W * 3
-for y in range(H):
-    raw += b"\x00" + bytes(px[y * stride:(y + 1) * stride])
-
-
 def chunk(tag, data):
-    return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
-
-
+    return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag+data) & 0xffffffff)
+raw = bytearray()
+for y in range(H):
+    raw.append(0)
+    raw += fb[y*W*3:(y+1)*W*3]
 png = b"\x89PNG\r\n\x1a\n"
 png += chunk(b"IHDR", struct.pack(">IIBBBBB", W, H, 8, 2, 0, 0, 0))
-png += chunk(b"IDAT", zlib.compress(raw, 9))
+png += chunk(b"IDAT", zlib.compress(bytes(raw), 9))
 png += chunk(b"IEND", b"")
-
 os.makedirs("/output", exist_ok=True)
 with open("/output/entry.png", "wb") as f:
     f.write(png)
 os.chmod("/output/entry.png", 0o644)
+print("wrote", len(png), "bytes")
